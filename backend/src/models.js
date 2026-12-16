@@ -1,0 +1,15 @@
+import mongoose from 'mongoose';
+const {Schema,model}=mongoose;
+const ref=(name)=>({type:Schema.Types.ObjectId,ref:name,required:true});
+const str=(max=200)=>({type:String,required:true,trim:true,maxlength:max});
+const opt=(max=500)=>({type:String,trim:true,maxlength:max,default:''});
+const num=(min=0)=>({type:Number,required:true,min,validate:Number.isFinite});
+const make=(name,fields)=>model(name,new Schema(fields,{timestamps:true}));
+export const User=make('User',{name:str(100),email:{...str(200),lowercase:true,unique:true},password:{...str(200),select:false},role:{type:String,enum:['farmer','customer','business','landowner','admin'],required:true},phone:opt(40),location:opt(200),farmName:opt(150),bio:opt(1000),active:{type:Boolean,default:true}});
+export const Product=make('Product',{farmer:ref('User'),name:str(120),category:str(80),description:opt(1500),image:opt(3000000),price:num(0.01),quantity:num(0),unit:{type:String,enum:['kg','piece','dozen','bag','litre'],required:true},surplus:{type:Boolean,default:false},available:{type:Boolean,default:true},hidden:{type:Boolean,default:false},deal:{type:String,enum:['none','daily','weekly'],default:'none'},dealPrice:{type:Number,min:0.01},dealEnds:Date});
+export const Order=make('Order',{buyer:ref('User'),farmer:ref('User'),product:ref('Product'),productName:str(120),unit:str(20),quantity:num(0.001),unitPrice:num(0.01),total:num(0),address:str(500),status:{type:String,enum:['pending','confirmed','shipped','delivered','cancelled'],default:'pending'}});
+export const Land=make('Land',{owner:ref('User'),title:str(120),location:str(200),acres:num(0.01),rent:num(0.01),description:opt(1500),image:opt(3000000),available:{type:Boolean,default:true},hidden:{type:Boolean,default:false},leased:{type:Boolean,default:false}});
+export const Lease=make('Lease',{land:ref('Land'),owner:ref('User'),farmer:ref('User'),months:{...num(1),validate:Number.isInteger},message:opt(1000),status:{type:String,enum:['pending','approved','rejected','withdrawn'],default:'pending'}});
+Lease.schema.index({land:1,farmer:1},{unique:true,partialFilterExpression:{status:'pending'}});
+export const Complaint=make('Complaint',{user:ref('User'),subject:str(150),message:str(2000),status:{type:String,enum:['open','in_progress','resolved'],default:'open'},response:opt(2000)});
+export const Message=make('Message',{sender:ref('User'),recipient:ref('User'),body:str(2000)});
