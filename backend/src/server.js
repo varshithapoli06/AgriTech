@@ -30,46 +30,37 @@ endpoint("post", "/auth/register", async (req, res) => {
     typeof password !== "string" ||
     !name.trim() ||
     !email.trim() ||
-    !password ||
-    !role
+    !password
   ) {
-    throw fail(400, "Please fill in all required fields.");
+    throw fail(400, "All required fields must be filled.");
   }
 
   const normalizedEmail = email.trim().toLowerCase();
 
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-  if (
-    !emailPattern.test(normalizedEmail) ||
-    normalizedEmail.length > 200
-  ) {
-    throw fail(400, "Please enter a valid email address.");
+  if (!emailOK(normalizedEmail)) {
+    throw fail(400, "Enter a valid email address.");
   }
 
   if (
     password.length < 8 ||
     Buffer.byteLength(password, "utf8") > 72
   ) {
-    throw fail(
-      400,
-      "Password must contain at least 8 characters and no more than 72 bytes."
-    );
+    throw fail(400, "Password must be 8–72 bytes long.");
   }
 
-  const validRoles = [
+  const allowedRoles = [
     "farmer",
     "customer",
-    "business",
     "landowner",
+    "business"
   ];
 
-  if (!validRoles.includes(role)) {
+  if (!allowedRoles.includes(role)) {
     throw fail(400, "Please select a valid role.");
   }
 
   const existingUser = await User.findOne({
-    email: normalizedEmail,
+    email: normalizedEmail
   });
 
   if (existingUser) {
@@ -82,22 +73,78 @@ endpoint("post", "/auth/register", async (req, res) => {
     name: name.trim(),
     email: normalizedEmail,
     password: hashedPassword,
-    role: role,
-    location: typeof location === "string" ? location.trim() : "",
-    active: true,
+    role,
+    location: typeof location === "string"
+      ? location.trim()
+      : "",
+    active: true
   });
 
   res.status(201).json({
     token: tokenFor(user),
-    user: publicUser(user),
+    user: publicUser(user)
   });
 });
-endpoint('post','/auth/login',async(req,res)=>{
- const {email,password}=req.body;if(!emailOK(email)||typeof password!=='string')throw fail(400,'Email and password required.');
- const u=await User.findOne({email:email.trim().toLowerCase()}).select('+password');
- if(!u?.active||!await bcrypt.compare(password,u.password))throw fail(401,'Invalid email or password.');
- res.json({token:tokenFor(u),user:publicUser(u)});
+endpoint("post", "/auth/login", async (req, res) => {
+  const { email, password, role } = req.body;
+
+  if (
+    typeof email !== "string" ||
+    typeof password !== "string" ||
+    !email.trim() ||
+    !password ||
+    !role
+  ) {
+    throw fail(400, "Enter email, password and select a role.");
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+
+  if (
+    !emailOK(normalizedEmail) ||
+    Buffer.byteLength(password, "utf8") > 72
+  ) {
+    throw fail(400, "Invalid login details.");
+  }
+
+  const allowedRoles = [
+    "farmer",
+    "customer",
+    "admin",
+    "landowner",
+    "business"
+  ];
+
+  if (!allowedRoles.includes(role)) {
+    throw fail(400, "Invalid login role.");
+  }
+
+  // Search for an existing account with the selected role.
+  const user = await User.findOne({
+    email: normalizedEmail,
+    role: role,
+    active: true
+  }).select("+password");
+
+  if (!user) {
+    throw fail(401, "Invalid email, password or selected role.");
+  }
+
+  const validPassword = await bcrypt.compare(
+    password,
+    user.password
+  );
+
+  if (!validPassword) {
+    throw fail(401, "Invalid email, password or selected role.");
+  }
+
+  res.status(200).json({
+    token: tokenFor(user),
+    user: publicUser(user)
+  });
 });
+
 endpoint('get','/auth/me',auth,async(req,res)=>res.json(publicUser(req.user)));
 endpoint('patch','/auth/me',auth,async(req,res)=>{Object.assign(req.user,pick(req.body,['name','phone','location','farmName','bio']));await req.user.save();res.json(publicUser(req.user));});
 const productKeys=['name','category','description','image','price','quantity','unit','surplus','available','deal','dealPrice'];
@@ -114,24 +161,214 @@ endpoint('get','/products/mine',auth,roles('farmer'),async(req,res)=>res.json(aw
 endpoint('post','/products',auth,roles('farmer'),async(req,res)=>{const p=new Product({farmer:req.user._id});applyProduct(p,req.body);await p.save();res.status(201).json(p);});
 endpoint('patch','/products/:id',auth,roles('farmer'),async(req,res)=>{const p=await find(Product,req.params.id);owner(p,'farmer',req.user);const before=p.quantity;if('quantity' in req.body && req.body.expectedQuantity!==undefined && req.body.expectedQuantity!==before)throw fail(409,'Stock changed since you opened the form. Close it, refresh the page and edit again.');applyProduct(p,req.body);await p.validate();const update=p.getChanges();const updated=await Product.findOneAndUpdate({_id:p._id,quantity:before},update,{new:true,runValidators:true});if(!updated)throw fail(409,'Stock changed. Refresh and try again.');res.json(updated);});
 endpoint('delete','/products/:id',auth,roles('farmer'),async(req,res)=>{const p=await find(Product,req.params.id);owner(p,'farmer',req.user);p.available=false;await p.save();res.json(p);});
-endpoint('post','/orders',auth,roles('customer','business'),async(req,res)=>{
- const qty=amount(req.body.quantity,'quantity',0.001);const p=await find(Product,req.body.product);const farmer=await User.findById(p.farmer);if(!farmer?.active)throw fail(409,'Seller unavailable.');
- const unitPrice=price(p);const order=new Order({buyer:req.user._id,farmer:p.farmer,product:p._id,productName:p.name,unit:p.unit,quantity:qty,unitPrice,total:Math.round(qty*unitPrice*100)/100,address:req.body.address});await order.validate();
- const stock=await Product.findOneAndUpdate({_id:p._id,available:true,hidden:false,quantity:{$gte:qty},price:p.price,deal:p.deal,dealPrice:p.dealPrice??null,dealEnds:p.dealEnds??null},{$inc:{quantity:-qty}});
- if(!stock)throw fail(409,'Stock or pricing changed. Refresh and try again.');
- try{await order.save();}catch(e){await Product.updateOne({_id:p._id},{$inc:{quantity:qty}});throw e;}
- res.status(201).json(order);
-});
+endpoint(
+  "post",
+  "/orders",
+  auth,
+  roles("customer", "business"),
+  async (req, res) => {
+
+    const { product, quantity, address } = req.body;
+
+    const qty = amount(quantity, "quantity", 0.001);
+
+    if (
+      typeof address !== "string" ||
+      !address.trim() ||
+      address.length > 500
+    ) {
+      throw fail(400, "Enter a valid delivery address.");
+    }
+
+    const p = await find(Product, product);
+
+    if (!p.available || p.hidden) {
+      throw fail(400, "Product is not available.");
+    }
+
+    const farmer = await User.findById(p.farmer);
+
+    if (!farmer || !farmer.active || farmer.role !== "farmer") {
+      throw fail(400, "Farmer is not available.");
+    }
+
+    if (p.quantity < qty) {
+      throw fail(400, "Insufficient product stock.");
+    }
+
+    const unitPrice = price(p);
+
+    const order = new Order({
+      buyer: req.user._id,
+      farmer: p.farmer,
+      product: p._id,
+      productName: p.name,
+      unit: p.unit,
+      quantity: qty,
+      unitPrice,
+      total: Math.round(qty * unitPrice * 100) / 100,
+      address: address.trim(),
+
+      // Every order starts as a request.
+      status: "pending"
+    });
+
+    await order.validate();
+
+    // Reserve available stock.
+    const reserved = await Product.findOneAndUpdate(
+      {
+        _id: p._id,
+        available: true,
+        hidden: false,
+        quantity: { $gte: qty },
+        price: p.price,
+        deal: p.deal,
+        dealPrice: p.dealPrice ?? null,
+        dealEnds: p.dealEnds ?? null
+      },
+      {
+        $inc: { quantity: -qty }
+      },
+      {
+        new: true
+      }
+    );
+
+    if (!reserved) {
+      throw fail(
+        409,
+        "Stock or price changed. Please refresh and try again."
+      );
+    }
+
+    try {
+      await order.save();
+    } catch (error) {
+
+      // Restore stock if saving the request fails.
+      await Product.updateOne(
+        { _id: p._id },
+        { $inc: { quantity: qty } }
+      );
+
+      throw error;
+    }
+
+    res.status(201).json({
+      message: "Order request sent to farmer.",
+      order
+    });
+  }
+);
 const orderQuery=q=>Order.find(q).populate('buyer farmer',userFields).sort('-createdAt');
 endpoint('get','/orders',auth,async(req,res)=>res.json(await orderQuery(req.user.role==='admin'?{}:req.user.role==='farmer'?{farmer:req.user._id}:{buyer:req.user._id})));
-endpoint('patch','/orders/:id',auth,async(req,res)=>{
- const o=await find(Order,req.params.id);const next=req.body.status;const admin=req.user.role==='admin';const seller=same(o.farmer,req.user._id);const buyer=same(o.buyer,req.user._id);
- const transitions={pending:['confirmed','cancelled'],confirmed:['shipped','cancelled'],shipped:['delivered'],delivered:[],cancelled:[]};
- if(!(admin||seller||(buyer&&o.status==='pending'&&next==='cancelled')))throw fail(403,'Not allowed.');
- if(!transitions[o.status].includes(next))throw fail(400,'Invalid order status transition.');
- const changed=await Order.findOneAndUpdate({_id:o._id,status:o.status},{$set:{status:next}},{new:true});if(!changed)throw fail(409,'Order status changed.');
- if(next==='cancelled')await Product.updateOne({_id:o.product},{$inc:{quantity:o.quantity}});res.json(changed);
-});
+endpoint(
+  "patch",
+  "/orders/:id",
+  auth,
+  async (req, res) => {
+
+    const order = await find(Order, req.params.id);
+    const newStatus = req.body.status;
+
+    const isFarmer =
+      req.user.role === "farmer" &&
+      same(order.farmer, req.user._id);
+
+    const isCustomer =
+      ["customer", "business"].includes(req.user.role) &&
+      same(order.buyer, req.user._id);
+
+    const isAdmin = req.user.role === "admin";
+
+    let allowed = false;
+
+    // Only the assigned farmer can approve or reject.
+    if (
+      order.status === "pending" &&
+      isFarmer &&
+      ["confirmed", "rejected"].includes(newStatus)
+    ) {
+      allowed = true;
+    }
+
+    // Customer can withdraw a pending request.
+    if (
+      order.status === "pending" &&
+      isCustomer &&
+      newStatus === "cancelled"
+    ) {
+      allowed = true;
+    }
+
+    // Farmer or admin can manage confirmed orders.
+    if (
+      order.status === "confirmed" &&
+      (isFarmer || isAdmin) &&
+      ["shipped", "cancelled"].includes(newStatus)
+    ) {
+      allowed = true;
+    }
+
+    // Complete delivery.
+    if (
+      order.status === "shipped" &&
+      (isFarmer || isAdmin) &&
+      newStatus === "delivered"
+    ) {
+      allowed = true;
+    }
+
+    if (!allowed) {
+      throw fail(
+        403,
+        "You cannot perform this order action."
+      );
+    }
+
+    const updatedOrder = await Order.findOneAndUpdate(
+      {
+        _id: order._id,
+        status: order.status
+      },
+      {
+        $set: { status: newStatus }
+      },
+      {
+        new: true,
+        runValidators: true
+      }
+    );
+
+    if (!updatedOrder) {
+      throw fail(
+        409,
+        "Order status changed. Please refresh."
+      );
+    }
+
+    // Release reserved stock for cancelled or rejected orders.
+    if (
+      newStatus === "rejected" ||
+      newStatus === "cancelled"
+    ) {
+      await Product.updateOne(
+        { _id: order.product },
+        {
+          $inc: {
+            quantity: order.quantity
+          }
+        }
+      );
+    }
+
+    res.json({
+      message: `Order ${newStatus} successfully.`,
+      order: updatedOrder
+    });
+  }
+);
 const landKeys=['title','location','acres','rent','description','image','available'];
 function landFields(b){const f=pick(b,landKeys);bools(f,['available']);if('image'in f&&!imageOK(f.image))throw fail(400,'Invalid image.');if('acres'in f)amount(f.acres,'acres',0.01);if('rent'in f)amount(f.rent,'rent',0.01);return f;}
 endpoint('get','/lands',async(req,res)=>{const ids=await User.find({active:true,role:{$in:['landowner','farmer']}}).distinct('_id');res.json(await Land.find({available:true,hidden:false,leased:false,owner:{$in:ids}}).populate('owner',userFields).sort('-createdAt'));});
@@ -161,5 +398,58 @@ for(const [path,Model,field] of [['products',Product,'farmer'],['lands',Land,'ow
  endpoint('patch',`/admin/${path}/:id`,auth,roles('admin'),async(req,res)=>{const d=await find(Model,req.params.id);if(typeof req.body.hidden!=='boolean')throw fail(400,'hidden must be boolean.');d.hidden=req.body.hidden;await d.save();res.json(d);});
 }
 app.use((req,res)=>res.status(404).json({message:'API route not found.'}));
-app.use((e,req,res,next)=>{const status=e.status||(e.code===11000?409:['ValidationError','CastError'].includes(e.name)?400:500);if(status>=500)console.error(e);res.status(status).json({message:status>=500?'Internal server error.':e.code===11000?'Duplicate email or pending lease request.':e.message});});
+app.use((e, req, res, next) => {
+
+  if (e.code === 11000) {
+    console.error("MongoDB duplicate key:", {
+      route: req.originalUrl,
+      keyPattern: e.keyPattern
+    });
+
+    if (
+      req.path.includes("/auth/register") &&
+      e.keyPattern?.email
+    ) {
+      return res.status(409).json({
+        message: "This email is already registered."
+      });
+    }
+
+    if (
+      req.path.includes("/leases") &&
+      e.keyPattern?.land &&
+      e.keyPattern?.farmer
+    ) {
+      return res.status(409).json({
+        message: "A pending lease request already exists."
+      });
+    }
+
+    return res.status(409).json({
+      message: "A database uniqueness conflict occurred. Check the backend terminal."
+    });
+  }
+
+  if (
+    e.name === "ValidationError" ||
+    e.name === "CastError"
+  ) {
+    return res.status(400).json({
+      message: e.message
+    });
+  }
+
+  const status = e.status || 500;
+
+  if (status >= 500) {
+    console.error(e);
+  }
+
+  res.status(status).json({
+    message:
+      status >= 500
+        ? "Internal server error."
+        : e.message
+  });
+});
 try{if(!process.env.MONGO_URI||!process.env.JWT_SECRET||process.env.JWT_SECRET.length<32||process.env.JWT_SECRET.startsWith('replace-with'))throw Error('Set MONGO_URI and a new JWT_SECRET (32+ characters) in backend/.env.');await mongoose.connect(process.env.MONGO_URI);await Promise.all([User.init(),Lease.init()]);app.listen(process.env.PORT||5000,()=>console.log('AgriTech API running on port',process.env.PORT||5000));}catch(e){console.error(e.message);process.exit(1);}
